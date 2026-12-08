@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Edit these two URLs, then rebuild. -->
+    <string name="console_url">https://console.charbelnasr.com</string>
+    <string name="portfolio_url">https://owner.charbelnasr.com</string>
+</resources>
