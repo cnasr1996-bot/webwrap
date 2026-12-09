@@ -1,19 +1,32 @@
 package com.nasr.webwrap
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+import androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
 
-/** Full-screen WebView on one site. Links to other hosts open in the default browser. */
-abstract class WebActivity : Activity() {
+/**
+ * Full-screen WebView on one site, behind a fingerprint/face/PIN lock.
+ * Links to other hosts open in the default browser.
+ */
+abstract class WebActivity : FragmentActivity() {
     abstract val urlRes: Int
     private lateinit var web: WebView
+    private var unlocked = false
+    private var leftAt = 0L
+    private var prompting = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +55,42 @@ abstract class WebActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         web.saveState(outState)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Re-lock after 60 s in the background; brief trips (update installer, browser link) don't count.
+        if (unlocked && leftAt != 0L && SystemClock.elapsedRealtime() - leftAt > 60_000) unlocked = false
+        if (!unlocked) lock()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) leftAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun lock() {
+        val auth = BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+        // No screen lock set on the phone: nothing to check against, so don't lock the user out.
+        if (BiometricManager.from(this).canAuthenticate(auth) != BiometricManager.BIOMETRIC_SUCCESS) {
+            unlocked = true; web.visibility = View.VISIBLE; return
+        }
+        web.visibility = View.INVISIBLE
+        if (prompting) return
+        prompting = true
+        BiometricPrompt(this, ContextCompat.getMainExecutor(this), object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                prompting = false; unlocked = true; leftAt = 0L; web.visibility = View.VISIBLE
+            }
+            override fun onAuthenticationError(code: Int, msg: CharSequence) {
+                prompting = false; finish() // cancelled or failed for good: close rather than show the site
+            }
+        }).authenticate(
+            BiometricPrompt.PromptInfo.Builder()
+                .setTitle("Unlock ${title}")
+                .setAllowedAuthenticators(auth)
+                .build()
+        )
     }
 
     override fun onPause() {
