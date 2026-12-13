@@ -38,6 +38,7 @@ class WidgetPrefs(ctx: Context, private val id: Int) {
     val showBusiness get() = bool("business", true)
     val showMoney get() = bool("money", false) // off by default: home screen skips the fingerprint lock
     val showSupport get() = bool("support", true)
+    val showLists get() = bool("lists", true)
     val showActions get() = bool("actions", true)
     val notify get() = bool("notify", true)
     val theme get() = str("theme", "indigo")
@@ -61,17 +62,41 @@ val THEMES = linkedMapOf(
 /** Talks to the console API with the login the app's WebView already holds. */
 object ConsoleApi {
     class SignedOut : Exception("Open Console to sign in")
+    class ServerError(val code: Int) : Exception("Server error $code")
+
+    /** Why a refresh failed, and whether it is the server's fault (red, notify) or the phone's (amber). */
+    fun reason(ctx: Context, e: Throwable): Pair<String, Boolean> {
+        val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        val am = ctx.getSystemService(android.app.ActivityManager::class.java)
+        if (cm.activeNetwork == null) return "No internet on phone" to false
+        if (cm.isActiveNetworkMetered && cm.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED)
+            return "Data Saver blocks background refresh" to false
+        if (android.os.Build.VERSION.SDK_INT >= 28 && am.isBackgroundRestricted) return "Battery restriction blocks refresh" to false
+        return when (e) {
+            is ServerError -> "Server error ${e.code}" to (e.code >= 500)
+            is java.net.UnknownHostException -> "DNS lookup failed" to false
+            is java.net.SocketTimeoutException -> "Server timed out" to true
+            is java.net.ConnectException -> "Server refused connection" to true
+            is javax.net.ssl.SSLException -> "Secure connection failed" to false
+            else -> (e.javaClass.simpleName + (e.message?.let { ": " + it.take(40) } ?: "")) to false
+        }
+    }
 
     fun base(ctx: Context) = ctx.getString(R.string.console_url).trimEnd('/')
 
-    fun get(ctx: Context, path: String): String {
+    /** One retry: the first request after the phone wakes often fails while the radio comes up. */
+    fun get(ctx: Context, path: String): String = try { get1(ctx, path) } catch (e: java.io.IOException) {
+        Thread.sleep(2000); get1(ctx, path)
+    }
+
+    private fun get1(ctx: Context, path: String): String {
         val url = base(ctx) + "/api" + path
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 10_000; c.readTimeout = 15_000
         CookieManager.getInstance().getCookie(base(ctx))?.let { c.setRequestProperty("Cookie", it) }
         try {
             if (c.responseCode == 401) throw SignedOut()
-            if (c.responseCode !in 200..299) throw RuntimeException("HTTP ${c.responseCode}")
+            if (c.responseCode !in 200..299) throw ServerError(c.responseCode)
             return c.inputStream.bufferedReader().readText()
         } finally { c.disconnect() }
     }
@@ -122,6 +147,7 @@ class ConsoleWidget : AppWidgetProvider() {
             thread {
                 var json: String? = null
                 var status: String
+                var why = ""
                 try {
                     json = ConsoleApi.get(ctx, "/dashboard")
                     cache.edit().putString("last", json).putLong("lastAt", System.currentTimeMillis()).apply()
@@ -129,8 +155,10 @@ class ConsoleWidget : AppWidgetProvider() {
                 } catch (e: ConsoleApi.SignedOut) {
                     status = "signin"
                 } catch (e: Exception) {
-                    status = "offline"
+                    val (r, server) = ConsoleApi.reason(ctx, e)
+                    status = if (server) "offline" else "phone"; why = r
                 }
+                cache.edit().putString("why", why).apply()
                 ids.forEach { mgr.updateAppWidget(it, render(ctx, it, json ?: cache.getString("last", null), status)) }
                 if (ids.any { WidgetPrefs(ctx, it).notify }) notifyChanges(ctx, status, json)
                 done?.finish()
@@ -189,7 +217,8 @@ class ConsoleWidget : AppWidgetProvider() {
             val (dot, label) = when (status) {
                 "online" -> 0xFF22C55E.toInt() to ("Online" + (d?.optJSONObject("server")?.optInt("uptimeH")?.let { " · up ${upTxt(it)}" } ?: ""))
                 "signin" -> 0xFFF59E0B.toInt() to "Tap to sign in"
-                "offline" -> 0xFFEF4444.toInt() to "Can't reach server"
+                "offline" -> 0xFFEF4444.toInt() to ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getString("why", "Can't reach server")!!
+                "phone" -> 0xFFF59E0B.toInt() to ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getString("why", "Refresh failed")!!
                 else -> t.accent to status
             }
             v.setInt(R.id.dot, "setColorFilter", dot)
@@ -224,6 +253,25 @@ class ConsoleWidget : AppWidgetProvider() {
                 cell(v, 8, if (p.showMoney) m?.let { "$" + Math.round(it.optDouble("mrr", 0.0)) } ?: "–" else "•••", "MRR")
             }
 
+            // upcoming renewals + latest payments
+            val lines = mutableListOf<String>()
+            d?.optJSONArray("due")?.let { a ->
+                if (a.length() > 0) lines += "Renewals due"
+                for (i in 0 until minOf(3, a.length())) a.getJSONObject(i).let { t ->
+                    val n = if (t.isNull("days_left")) null else t.optInt("days_left")
+                    lines += "  ${t.optString("name")} · " + when { n == null -> shortDate(t.optString("expires_at")); n > 0 -> "$n days left"; n == 0 -> "ends today"; else -> "${-n} days ago" }
+                }
+            }
+            d?.optJSONArray("payments")?.let { a ->
+                if (a.length() > 0) lines += "Latest payments"
+                for (i in 0 until minOf(3, a.length())) a.getJSONObject(i).let { pm ->
+                    lines += "  ${pm.optString("tenant")} · ${shortDate(pm.optString("paid_at"))}" + if (p.showMoney) " · $" + pm.optString("amount") else ""
+                }
+            }
+            v.setViewVisibility(R.id.lists, if (p.showLists && lines.isNotEmpty()) View.VISIBLE else View.GONE)
+            v.setTextViewText(R.id.lists, lines.joinToString("\n"))
+            v.setTextColor(R.id.lists, t.text)
+
             // quick support
             val pins = p.pinned
             v.setViewVisibility(R.id.sec_support, if (p.showSupport && pins.isNotEmpty()) View.VISIBLE else View.GONE)
@@ -249,9 +297,18 @@ class ConsoleWidget : AppWidgetProvider() {
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
 
             val at = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getLong("lastAt", 0)
-            v.setTextViewText(R.id.updated, if (at > 0) "Updated " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at)) else "")
+            val stamp = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at))
+            v.setTextViewText(R.id.updated, when {
+                at == 0L -> ""
+                status == "online" || status == "Updating…" -> "Updated $stamp"
+                else -> "Showing data from $stamp · tap ⟳ to retry"
+            })
             return v
         }
+
+        private fun shortDate(iso: String) = try {
+            DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date.from(Instant.parse(iso)))
+        } catch (_: Exception) { iso.take(10) }
 
         private fun upTxt(h: Int) = if (h >= 48) "${h / 24}d" else "${h}h"
 
@@ -284,7 +341,7 @@ class ConsoleWidget : AppWidgetProvider() {
             if (status == "online" && prevStatus == "offline") post(1, "Server back online", "The console is answering again.")
             val fresh = now.filter { it !in prev }
             if (status == "online" && fresh.isNotEmpty()) post(2, "Console needs attention", fresh.joinToString("\n"))
-            st.edit().putString("nStatus", if (status == "signin") prevStatus else status)
+            st.edit().putString("nStatus", if (status == "signin" || status == "phone") prevStatus else status)
                 .apply { if (status == "online") putString("nAlerts", now.joinToString("\n")) }.apply()
         }
     }

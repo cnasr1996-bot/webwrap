@@ -59,6 +59,7 @@ class WidgetConfigActivity : Activity() {
         val sAlerts = switch("Alerts: restart, updates, backups, disk", p.showAlerts)
         val sBiz = switch("Customers: active, renewals due, grace", p.showBusiness)
         val sMoney = switch("Show MRR amount (visible without fingerprint)", p.showMoney)
+        val sLists = switch("Lists: upcoming renewals and latest payments", p.showLists)
         val sSupport = switch("Quick support buttons", p.showSupport)
         val sActions = switch("Shortcuts: Dashboard, Customers, Payments", p.showActions)
 
@@ -103,7 +104,7 @@ class WidgetConfigActivity : Activity() {
                 putInt(k("opacity"), opacity.progress)
                 putBoolean(k("server"), sServer.isChecked); putBoolean(k("alerts"), sAlerts.isChecked)
                 putBoolean(k("business"), sBiz.isChecked); putBoolean(k("money"), sMoney.isChecked)
-                putBoolean(k("support"), sSupport.isChecked); putBoolean(k("actions"), sActions.isChecked)
+                putBoolean(k("support"), sSupport.isChecked); putBoolean(k("lists"), sLists.isChecked); putBoolean(k("actions"), sActions.isChecked)
                 putBoolean(k("notify"), sNotify.isChecked)
                 putInt(k("refresh"), intervals[refresh.selectedItemPosition])
                 putString(k("pinned"), pinned.joinToString(";") { "${it.first}|${it.second.replace(";", ",").replace("|", "/")}" })
