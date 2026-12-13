@@ -46,10 +46,17 @@ abstract class WebActivity : FragmentActivity() {
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         setContentView(web)
-        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) {
-            web.loadUrl(home.toString())
+        val path = intent.getStringExtra("path")
+        if (path != null || savedInstanceState == null || web.restoreState(savedInstanceState) == null) {
+            web.loadUrl(home.toString().trimEnd('/') + "/" + (path ?: ""))
             Updater.check(this)
         }
+    }
+
+    /** Widget buttons open a page in the already-running app (e.g. "#/c/42"). */
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        intent.getStringExtra("path")?.let { web.loadUrl(getString(urlRes).trimEnd('/') + "/" + it) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -96,6 +103,7 @@ abstract class WebActivity : FragmentActivity() {
     override fun onPause() {
         super.onPause()
         CookieManager.getInstance().flush() // keep logins across restarts
+        if (this is ConsoleActivity) ConsoleWidget.refreshAll(this) // pick up a fresh sign-in
     }
 
     @Deprecated("Deprecated in Java")

@@ -1,0 +1,291 @@
+package com.nasr.webwrap
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.os.SystemClock
+import android.view.View
+import android.webkit.CookieManager
+import android.widget.RemoteViews
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.DateFormat
+import java.time.Instant
+import java.util.Date
+import kotlin.concurrent.thread
+
+/** Per-widget settings, stored as "w<id>_<key>" in one prefs file. */
+class WidgetPrefs(ctx: Context, private val id: Int) {
+    private val p = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE)
+    private fun k(s: String) = "w${id}_$s"
+    fun bool(key: String, def: Boolean) = p.getBoolean(k(key), def)
+    fun int(key: String, def: Int) = p.getInt(k(key), def)
+    fun str(key: String, def: String) = p.getString(k(key), def) ?: def
+    fun edit(block: android.content.SharedPreferences.Editor.((String) -> String) -> Unit) =
+        p.edit().apply { block(::k) }.apply()
+    fun clear() = p.edit().apply { p.all.keys.filter { it.startsWith("w${id}_") }.forEach(::remove) }.apply()
+
+    val showServer get() = bool("server", true)
+    val showAlerts get() = bool("alerts", true)
+    val showBusiness get() = bool("business", true)
+    val showMoney get() = bool("money", false) // off by default: home screen skips the fingerprint lock
+    val showSupport get() = bool("support", true)
+    val showActions get() = bool("actions", true)
+    val notify get() = bool("notify", true)
+    val theme get() = str("theme", "indigo")
+    val opacity get() = int("opacity", 92)
+    val refreshMin get() = int("refresh", 30)
+    val title get() = str("title", "Console")
+    /** Pinned customers for quick support: "id|name;id|name". */
+    val pinned get() = str("pinned", "").split(';').filter { it.contains('|') }.map { it.substringBefore('|') to it.substringAfter('|') }
+}
+
+data class Theme(val bg: Int, val text: Int, val accent: Int)
+
+val THEMES = linkedMapOf(
+    "indigo" to Theme(0xFF312E81.toInt(), Color.WHITE, 0xFFA5B4FC.toInt()),
+    "dark" to Theme(0xFF111827.toInt(), Color.WHITE, 0xFF60A5FA.toInt()),
+    "black" to Theme(Color.BLACK, Color.WHITE, 0xFF22D3EE.toInt()),
+    "light" to Theme(Color.WHITE, 0xFF111827.toInt(), 0xFF4F46E5.toInt()),
+    "tactical" to Theme(0xFF1C1F14.toInt(), 0xFFE8E2C8.toInt(), 0xFFF5A623.toInt()),
+)
+
+/** Talks to the console API with the login the app's WebView already holds. */
+object ConsoleApi {
+    class SignedOut : Exception("Open Console to sign in")
+
+    fun base(ctx: Context) = ctx.getString(R.string.console_url).trimEnd('/')
+
+    fun get(ctx: Context, path: String): String {
+        val url = base(ctx) + "/api" + path
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        CookieManager.getInstance().getCookie(base(ctx))?.let { c.setRequestProperty("Cookie", it) }
+        try {
+            if (c.responseCode == 401) throw SignedOut()
+            if (c.responseCode !in 200..299) throw RuntimeException("HTTP ${c.responseCode}")
+            return c.inputStream.bufferedReader().readText()
+        } finally { c.disconnect() }
+    }
+}
+
+class ConsoleWidget : AppWidgetProvider() {
+
+    override fun onUpdate(ctx: Context, mgr: AppWidgetManager, ids: IntArray) = refresh(ctx, ids, goAsync())
+
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action == ACTION_REFRESH) {
+            val ids = AppWidgetManager.getInstance(ctx).getAppWidgetIds(ComponentName(ctx, ConsoleWidget::class.java))
+            refresh(ctx, ids, goAsync())
+        } else super.onReceive(ctx, intent)
+    }
+
+    override fun onDeleted(ctx: Context, ids: IntArray) = ids.forEach { WidgetPrefs(ctx, it).clear() }
+    override fun onEnabled(ctx: Context) = schedule(ctx)
+    override fun onDisabled(ctx: Context) {
+        ctx.getSystemService(AlarmManager::class.java).cancel(refreshIntent(ctx))
+    }
+
+    companion object {
+        const val ACTION_REFRESH = "com.nasr.webwrap.WIDGET_REFRESH"
+        private const val CHANNEL = "server_alerts"
+
+        fun refreshIntent(ctx: Context): PendingIntent = PendingIntent.getBroadcast(
+            ctx, 0, Intent(ctx, ConsoleWidget::class.java).setAction(ACTION_REFRESH),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        /** One alarm for all widgets, at the shortest interval any of them asks for (0 = manual only). */
+        fun schedule(ctx: Context) {
+            val ids = AppWidgetManager.getInstance(ctx).getAppWidgetIds(ComponentName(ctx, ConsoleWidget::class.java))
+            val mins = ids.map { WidgetPrefs(ctx, it).refreshMin }.filter { it > 0 }.minOrNull()
+            val am = ctx.getSystemService(AlarmManager::class.java)
+            am.cancel(refreshIntent(ctx))
+            if (mins != null) am.setInexactRepeating(AlarmManager.ELAPSED_REALTIME,
+                SystemClock.elapsedRealtime() + mins * 60_000L, mins * 60_000L, refreshIntent(ctx))
+        }
+
+        fun refreshAll(ctx: Context) = ctx.sendBroadcast(Intent(ctx, ConsoleWidget::class.java).setAction(ACTION_REFRESH))
+
+        fun refresh(ctx: Context, ids: IntArray, done: PendingResult?) {
+            val mgr = AppWidgetManager.getInstance(ctx)
+            val cache = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE)
+            // show the last data at once, then fetch
+            ids.forEach { mgr.updateAppWidget(it, render(ctx, it, cache.getString("last", null), "Updating…")) }
+            thread {
+                var json: String? = null
+                var status: String
+                try {
+                    json = ConsoleApi.get(ctx, "/dashboard")
+                    cache.edit().putString("last", json).putLong("lastAt", System.currentTimeMillis()).apply()
+                    status = "online"
+                } catch (e: ConsoleApi.SignedOut) {
+                    status = "signin"
+                } catch (e: Exception) {
+                    status = "offline"
+                }
+                ids.forEach { mgr.updateAppWidget(it, render(ctx, it, json ?: cache.getString("last", null), status)) }
+                if (ids.any { WidgetPrefs(ctx, it).notify }) notifyChanges(ctx, status, json)
+                done?.finish()
+            }
+        }
+
+        private fun hoursAgo(iso: String?): Double {
+            if (iso.isNullOrBlank() || iso == "null") return Double.POSITIVE_INFINITY
+            return try { (System.currentTimeMillis() - Instant.parse(iso).toEpochMilli()) / 3.6e6 } catch (_: Exception) { Double.NaN }
+        }
+
+        /** Same rules as the console dashboard's warnings. */
+        fun alerts(d: JSONObject): List<String> {
+            val h = d.optJSONObject("health") ?: return emptyList()
+            val w = mutableListOf<String>()
+            val restart = h.optJSONObject("restart")
+            if (restart?.optBoolean("needed") == true && h.isNull("planned")) w += "Restart needed for security updates"
+            h.optJSONObject("planned")?.optString("at")?.takeIf { it.isNotBlank() }?.let { w += "Restart planned " + fmtWhen(it) }
+            h.optJSONObject("disk")?.let { if (it.optInt("usedPct") >= 80) w += "Disk ${it.optInt("usedPct")}% full (${it.optString("freeGb")} GB free)" }
+            val sec = h.optJSONObject("updates")?.optInt("security") ?: 0
+            val upd = h.optJSONObject("updates")?.optInt("count") ?: 0
+            if (sec > 0) w += "$sec security update${if (sec > 1) "s" else ""} waiting" else if (upd > 0) w += "$upd update${if (upd > 1) "s" else ""} available"
+            if (h.has("lastBackup") && hoursAgo(h.optString("lastBackup", null)) > 36) w += "Platform backup older than a day"
+            if (h.has("offsite") && hoursAgo(h.optString("offsite", null)) > 72) w += "Off-server backup older than 3 days"
+            if (h.optJSONObject("updateState")?.optString("state") == "updating") w += "Updates installing now"
+            return w
+        }
+
+        private fun fmtWhen(iso: String) = try {
+            DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date.from(Instant.parse(iso)))
+        } catch (_: Exception) { iso }
+
+        private fun open(ctx: Context, widgetId: Int, slot: Int, path: String): PendingIntent =
+            PendingIntent.getActivity(ctx, widgetId * 100 + slot,
+                Intent(ctx, ConsoleActivity::class.java).putExtra("path", path)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        fun render(ctx: Context, id: Int, json: String?, status: String): RemoteViews {
+            val p = WidgetPrefs(ctx, id)
+            val t = THEMES[p.theme] ?: THEMES.getValue("indigo")
+            val v = RemoteViews(ctx.packageName, R.layout.widget_console)
+            val d = json?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+            // theme
+            v.setInt(R.id.bg, "setColorFilter", t.bg)
+            v.setInt(R.id.bg, "setImageAlpha", p.opacity * 255 / 100)
+            listOf(R.id.title, R.id.status, R.id.updated, R.id.sup1, R.id.sup2, R.id.sup3, R.id.a1, R.id.a2, R.id.a3,
+                R.id.v1, R.id.v2, R.id.v3, R.id.v4, R.id.v5, R.id.v6, R.id.v7, R.id.v8,
+                R.id.l1, R.id.l2, R.id.l3, R.id.l4, R.id.l5, R.id.l6, R.id.l7, R.id.l8).forEach { v.setTextColor(it, t.text) }
+            v.setInt(R.id.refresh, "setColorFilter", t.text)
+            v.setInt(R.id.settings, "setColorFilter", t.text)
+            v.setTextViewText(R.id.title, p.title)
+
+            // status light
+            val (dot, label) = when (status) {
+                "online" -> 0xFF22C55E.toInt() to ("Online" + (d?.optJSONObject("server")?.optInt("uptimeH")?.let { " · up ${upTxt(it)}" } ?: ""))
+                "signin" -> 0xFFF59E0B.toInt() to "Tap to sign in"
+                "offline" -> 0xFFEF4444.toInt() to "Can't reach server"
+                else -> t.accent to status
+            }
+            v.setInt(R.id.dot, "setColorFilter", dot)
+            v.setTextViewText(R.id.status, label)
+
+            // server
+            val s = d?.optJSONObject("server"); val c = d?.optJSONObject("counts"); val h = d?.optJSONObject("health")
+            v.setViewVisibility(R.id.sec_server, if (p.showServer && d != null) View.VISIBLE else View.GONE)
+            if (d != null) {
+                val disk = h?.optJSONObject("disk")
+                cell(v, 1, disk?.let { "${it.optInt("usedPct")}%" } ?: "–", "Disk used")
+                cell(v, 2, s?.let { "${it.optString("freeGb")} GB" } ?: "–", "RAM free")
+                cell(v, 3, c?.let { "${it.optInt("running")}/${it.optInt("hosted")}" } ?: "–", "Shops up")
+                cell(v, 4, s?.optInt("cpus")?.toString() ?: "–", "CPUs")
+                val cap = s?.optInt("capacity") ?: 0
+                v.setProgressBar(R.id.cap, 100, if (cap > 0) minOf(100, (c?.optInt("hosted") ?: 0) * 100 / cap) else 0, false)
+            }
+
+            // alerts
+            val al = d?.let(::alerts).orEmpty()
+            v.setViewVisibility(R.id.alerts, if (p.showAlerts && d != null) View.VISIBLE else View.GONE)
+            v.setTextViewText(R.id.alerts, if (al.isEmpty()) "✓ All good: backups, disk and updates" else al.joinToString("\n") { "⚠ $it" })
+            v.setTextColor(R.id.alerts, if (al.isEmpty()) 0xFF4ADE80.toInt().let { if (p.theme == "light") 0xFF15803D.toInt() else it } else 0xFFFBBF24.toInt().let { if (p.theme == "light") 0xFFB45309.toInt() else it })
+
+            // business
+            v.setViewVisibility(R.id.sec_business, if (p.showBusiness && d != null) View.VISIBLE else View.GONE)
+            if (d != null) {
+                val m = d.optJSONObject("money")
+                cell(v, 5, c?.optInt("active")?.toString() ?: "–", "Active")
+                cell(v, 6, d.optJSONArray("due")?.length()?.toString() ?: "0", "Renewals due")
+                cell(v, 7, c?.let { "${it.optInt("grace") + it.optInt("expiring")}" } ?: "–", "Grace/expiring")
+                cell(v, 8, if (p.showMoney) m?.let { "$" + Math.round(it.optDouble("mrr", 0.0)) } ?: "–" else "•••", "MRR")
+            }
+
+            // quick support
+            val pins = p.pinned
+            v.setViewVisibility(R.id.sec_support, if (p.showSupport && pins.isNotEmpty()) View.VISIBLE else View.GONE)
+            listOf(R.id.sup1, R.id.sup2, R.id.sup3).forEachIndexed { i, vid ->
+                val pin = pins.getOrNull(i)
+                v.setViewVisibility(vid, if (pin != null) View.VISIBLE else View.INVISIBLE)
+                if (pin != null) {
+                    v.setTextViewText(vid, "🛟 " + pin.second)
+                    v.setOnClickPendingIntent(vid, open(ctx, id, 10 + i, "#/c/" + pin.first))
+                }
+            }
+
+            // actions
+            v.setViewVisibility(R.id.sec_actions, if (p.showActions) View.VISIBLE else View.GONE)
+            v.setOnClickPendingIntent(R.id.a1, open(ctx, id, 1, "#/"))
+            v.setOnClickPendingIntent(R.id.a2, open(ctx, id, 2, "#/customers"))
+            v.setOnClickPendingIntent(R.id.a3, open(ctx, id, 3, "#/payments"))
+            v.setOnClickPendingIntent(R.id.bg, open(ctx, id, 0, "#/"))
+            v.setOnClickPendingIntent(R.id.refresh, refreshIntent(ctx))
+            v.setOnClickPendingIntent(R.id.settings, PendingIntent.getActivity(ctx, id * 100 + 50,
+                Intent(ctx, WidgetConfigActivity::class.java).putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+
+            val at = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getLong("lastAt", 0)
+            v.setTextViewText(R.id.updated, if (at > 0) "Updated " + DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(at)) else "")
+            return v
+        }
+
+        private fun upTxt(h: Int) = if (h >= 48) "${h / 24}d" else "${h}h"
+
+        private val VAL = intArrayOf(R.id.v1, R.id.v2, R.id.v3, R.id.v4, R.id.v5, R.id.v6, R.id.v7, R.id.v8)
+        private val LBL = intArrayOf(R.id.l1, R.id.l2, R.id.l3, R.id.l4, R.id.l5, R.id.l6, R.id.l7, R.id.l8)
+
+        private fun cell(v: RemoteViews, i: Int, value: String, label: String) {
+            v.setTextViewText(VAL[i - 1], value)
+            v.setTextViewText(LBL[i - 1], label)
+        }
+
+        /** Notify when the server goes down/comes back or a new alert appears. */
+        private fun notifyChanges(ctx: Context, status: String, json: String?) {
+            val st = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE)
+            val prevStatus = st.getString("nStatus", "online")
+            val now = json?.let { runCatching { alerts(JSONObject(it)) }.getOrNull() }.orEmpty()
+            val prev = st.getString("nAlerts", "")!!.split('\n').filter { it.isNotBlank() }.toSet()
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(CHANNEL, "Server alerts", NotificationManager.IMPORTANCE_DEFAULT))
+            fun post(nid: Int, title: String, text: String) {
+                val pi = PendingIntent.getActivity(ctx, 9000 + nid, Intent(ctx, ConsoleActivity::class.java).putExtra("path", "#/")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                runCatching {
+                    nm.notify(nid, android.app.Notification.Builder(ctx, CHANNEL).setSmallIcon(android.R.drawable.stat_notify_error)
+                        .setContentTitle(title).setContentText(text).setStyle(android.app.Notification.BigTextStyle().bigText(text))
+                        .setContentIntent(pi).setAutoCancel(true).build())
+                }
+            }
+            if (status == "offline" && prevStatus == "online") post(1, "Server unreachable", "The console didn't answer. Shops may be down.")
+            if (status == "online" && prevStatus == "offline") post(1, "Server back online", "The console is answering again.")
+            val fresh = now.filter { it !in prev }
+            if (status == "online" && fresh.isNotEmpty()) post(2, "Console needs attention", fresh.joinToString("\n"))
+            st.edit().putString("nStatus", if (status == "signin") prevStatus else status)
+                .apply { if (status == "online") putString("nAlerts", now.joinToString("\n")) }.apply()
+        }
+    }
+}
