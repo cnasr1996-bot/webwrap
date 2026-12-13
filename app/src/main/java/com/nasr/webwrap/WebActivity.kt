@@ -49,7 +49,6 @@ abstract class WebActivity : FragmentActivity() {
         val path = intent.getStringExtra("path")
         if (path != null || savedInstanceState == null || web.restoreState(savedInstanceState) == null) {
             web.loadUrl(home.toString().trimEnd('/') + "/" + (path ?: ""))
-            Updater.check(this)
         }
     }
 
@@ -69,6 +68,10 @@ abstract class WebActivity : FragmentActivity() {
         // Re-lock after 60 s in the background; brief trips (update installer, browser link) don't count.
         if (unlocked && leftAt != 0L && SystemClock.elapsedRealtime() - leftAt > 60_000) unlocked = false
         if (!unlocked) lock()
+        // check on every return to the app, not only on a fresh start (the app usually stays alive in the background)
+        if (SystemClock.elapsedRealtime() - lastUpdateCheck > 30 * 60_000 || lastUpdateCheck == 0L) {
+            lastUpdateCheck = SystemClock.elapsedRealtime(); Updater.check(this)
+        }
     }
 
     override fun onStop() {
@@ -111,6 +114,8 @@ abstract class WebActivity : FragmentActivity() {
         if (web.canGoBack()) web.goBack() else super.onBackPressed()
     }
 }
+
+private var lastUpdateCheck = 0L
 
 class ConsoleActivity : WebActivity() { override val urlRes = R.string.console_url }
 class PortfolioActivity : WebActivity() { override val urlRes = R.string.portfolio_url }
