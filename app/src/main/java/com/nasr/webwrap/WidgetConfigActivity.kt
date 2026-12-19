@@ -42,7 +42,7 @@ class WidgetConfigActivity : Activity() {
 
         header("Look")
         val themeKeys = THEMES.keys.toList()
-        val theme = spinner(listOf("Indigo", "Dark", "AMOLED black", "Light", "Tactical"), themeKeys.indexOf(p.theme))
+        val theme = spinner(THEMES.values.map { it.label }, themeKeys.indexOf(p.theme).coerceAtLeast(0))
         val opLabel = TextView(this).also(col::addView)
         val opacity = SeekBar(this).apply {
             max = 100; progress = p.opacity

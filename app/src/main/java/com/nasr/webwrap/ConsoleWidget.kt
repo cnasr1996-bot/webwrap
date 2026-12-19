@@ -9,7 +9,6 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.os.SystemClock
 import android.view.View
 import android.webkit.CookieManager
@@ -41,7 +40,7 @@ class WidgetPrefs(ctx: Context, private val id: Int) {
     val showLists get() = bool("lists", true)
     val showActions get() = bool("actions", true)
     val notify get() = bool("notify", true)
-    val theme get() = str("theme", "indigo")
+    val theme get() = str("theme", "lilac-dark")
     val opacity get() = int("opacity", 92)
     val refreshMin get() = int("refresh", 30)
     val title get() = str("title", "Console")
@@ -49,14 +48,13 @@ class WidgetPrefs(ctx: Context, private val id: Int) {
     val pinned get() = str("pinned", "").split(';').filter { it.contains('|') }.map { it.substringBefore('|') to it.substringAfter('|') }
 }
 
-data class Theme(val bg: Int, val text: Int, val accent: Int)
+data class Theme(val label: String, val bg: Int, val text: Int, val accent: Int)
 
 val THEMES = linkedMapOf(
-    "indigo" to Theme(0xFF312E81.toInt(), Color.WHITE, 0xFFA5B4FC.toInt()),
-    "dark" to Theme(0xFF111827.toInt(), Color.WHITE, 0xFF60A5FA.toInt()),
-    "black" to Theme(Color.BLACK, Color.WHITE, 0xFF22D3EE.toInt()),
-    "light" to Theme(Color.WHITE, 0xFF111827.toInt(), 0xFF4F46E5.toInt()),
-    "tactical" to Theme(0xFF1C1F14.toInt(), 0xFFE8E2C8.toInt(), 0xFFF5A623.toInt()),
+    "lilac-dark" to Theme("Midnight Lilac (dark)", 0xFF1A1726.toInt(), 0xFFD9D2EC.toInt(), 0xFFB9A7E6.toInt()),
+    "lilac-light" to Theme("Midnight Lilac (light)", 0xFFF2EEFA.toInt(), 0xFF2E2640.toInt(), 0xFF7C5CCB.toInt()),
+    "wine-dark" to Theme("Frosted Wine (dark)", 0xFF241820.toInt(), 0xFFECD8DE.toInt(), 0xFFC97B92.toInt()),
+    "wine-light" to Theme("Frosted Wine (light)", 0xFFF7EEF1.toInt(), 0xFF3A2029.toInt(), 0xFF8E4357.toInt()),
 )
 
 /** Talks to the console API with the login the app's WebView already holds. */
@@ -199,7 +197,7 @@ class ConsoleWidget : AppWidgetProvider() {
 
         fun render(ctx: Context, id: Int, json: String?, status: String): RemoteViews {
             val p = WidgetPrefs(ctx, id)
-            val t = THEMES[p.theme] ?: THEMES.getValue("indigo")
+            val t = THEMES[p.theme] ?: THEMES.values.first()
             val v = RemoteViews(ctx.packageName, R.layout.widget_console)
             val d = json?.let { runCatching { JSONObject(it) }.getOrNull() }
 
@@ -241,7 +239,8 @@ class ConsoleWidget : AppWidgetProvider() {
             val al = d?.let(::alerts).orEmpty()
             v.setViewVisibility(R.id.alerts, if (p.showAlerts && d != null) View.VISIBLE else View.GONE)
             v.setTextViewText(R.id.alerts, if (al.isEmpty()) "✓ All good: backups, disk and updates" else al.joinToString("\n") { "⚠ $it" })
-            v.setTextColor(R.id.alerts, if (al.isEmpty()) 0xFF4ADE80.toInt().let { if (p.theme == "light") 0xFF15803D.toInt() else it } else 0xFFFBBF24.toInt().let { if (p.theme == "light") 0xFFB45309.toInt() else it })
+            val lightBg = p.theme.endsWith("-light")
+            v.setTextColor(R.id.alerts, if (al.isEmpty()) 0xFF4ADE80.toInt().let { if (lightBg) 0xFF15803D.toInt() else it } else 0xFFFBBF24.toInt().let { if (lightBg) 0xFFB45309.toInt() else it })
 
             // business
             v.setViewVisibility(R.id.sec_business, if (p.showBusiness && d != null) View.VISIBLE else View.GONE)
