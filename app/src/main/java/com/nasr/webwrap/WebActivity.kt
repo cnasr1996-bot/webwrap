@@ -42,7 +42,25 @@ abstract class WebActivity : FragmentActivity() {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, req.url)) }
                     return true
                 }
+                // Android may kill the page's process (memory). Without this the whole app crashes; reload instead.
+                override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+                    runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view); view.destroy() }
+                    if (!isFinishing && !isDestroyed) recreate()
+                    return true
+                }
             }
+        }
+        // the last crash, so it can be sent for a fix
+        java.io.File(filesDir, "crash.txt").takeIf { it.exists() }?.let { f ->
+            val text = runCatching { f.readText() }.getOrDefault("")
+            f.delete()
+            android.app.AlertDialog.Builder(this).setTitle("The app crashed last time")
+                .setMessage(text.take(1500))
+                .setPositiveButton("Copy") { _, _ ->
+                    getSystemService(android.content.ClipboardManager::class.java)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("crash", text))
+                }
+                .setNegativeButton("Close", null).show()
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true)
         setContentView(web)
@@ -60,7 +78,7 @@ abstract class WebActivity : FragmentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        web.saveState(outState)
+        runCatching { web.saveState(outState) }
     }
 
     override fun onResume() {

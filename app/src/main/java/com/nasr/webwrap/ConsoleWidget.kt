@@ -169,10 +169,14 @@ class ConsoleWidget : AppWidgetProvider() {
                         status = if (server) "offline" else "phone"; why = r
                     }
                 } finally { pool.shutdownNow() }
-                cache.edit().putString("why", why).apply()
-                ids.forEach { mgr.updateAppWidget(it, render(ctx, it, json ?: cache.getString("last", null), status)) }
-                if (ids.any { WidgetPrefs(ctx, it).notify }) notifyChanges(ctx, status, json)
-                done?.finish()
+                // a failure here must never take the open Console app down with it (same process)
+                try {
+                    cache.edit().putString("why", why).apply()
+                    ids.forEach { mgr.updateAppWidget(it, render(ctx, it, json ?: cache.getString("last", null), status)) }
+                    if (ids.any { WidgetPrefs(ctx, it).notify }) notifyChanges(ctx, status, json)
+                } catch (e: Throwable) {
+                    runCatching { java.io.File(ctx.filesDir, "crash.txt").writeText("Widget refresh: " + e.stackTraceToString().take(4000)) }
+                } finally { runCatching { done?.finish() } }
             }
         }
 

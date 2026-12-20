@@ -27,7 +27,7 @@ object Updater {
                 .firstOrNull { it.getString("name").endsWith(".apk") }
                 ?.getString("browser_download_url") ?: return@thread
             a.runOnUiThread {
-                if (a.isFinishing) return@runOnUiThread
+                if (a.isFinishing || a.isDestroyed) return@runOnUiThread
                 AlertDialog.Builder(a)
                     .setTitle("Update available")
                     .setMessage("Version $latest is out (you have ${BuildConfig.VERSION_CODE}). Install now?")
