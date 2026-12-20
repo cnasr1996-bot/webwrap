@@ -91,7 +91,7 @@ object ConsoleApi {
     private fun get1(ctx: Context, path: String): String {
         val url = base(ctx) + "/api" + path
         val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 10_000; c.readTimeout = 15_000
+        c.connectTimeout = 8_000; c.readTimeout = 10_000
         CookieManager.getInstance().getCookie(base(ctx))?.let { c.setRequestProperty("Cookie", it) }
         try {
             if (c.responseCode == 401) throw SignedOut()
@@ -147,18 +147,28 @@ class ConsoleWidget : AppWidgetProvider() {
                 var json: String? = null
                 var status: String
                 var why = ""
+                // Both requests at once, with a hard limit: Android kills a background refresh that runs too long,
+                // which left the widget stuck on "Updating…".
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+                val dash = pool.submit<String> { ConsoleApi.get(ctx, "/dashboard") }
+                val pres = pool.submit<String> { ConsoleApi.get(ctx, "/presence") }
+                val until = System.currentTimeMillis() + 25_000
                 try {
-                    json = ConsoleApi.get(ctx, "/dashboard")
+                    json = dash.get(25, java.util.concurrent.TimeUnit.SECONDS)
                     cache.edit().putString("last", json).putLong("lastAt", System.currentTimeMillis()).apply()
                     // who's working in each shop (an older console has no /presence: keep going without it)
-                    runCatching { ConsoleApi.get(ctx, "/presence") }.onSuccess { cache.edit().putString("presence", it).apply() }
+                    runCatching { pres.get(maxOf(1L, until - System.currentTimeMillis()), java.util.concurrent.TimeUnit.MILLISECONDS) }
+                        .onSuccess { cache.edit().putString("presence", it).apply() }
                     status = "online"
-                } catch (e: ConsoleApi.SignedOut) {
-                    status = "signin"
-                } catch (e: Exception) {
-                    val (r, server) = ConsoleApi.reason(ctx, e)
-                    status = if (server) "offline" else "phone"; why = r
-                }
+                } catch (e: java.util.concurrent.TimeoutException) {
+                    status = "phone"; why = "Refresh timed out"
+                } catch (x: Exception) {
+                    val e = (x as? java.util.concurrent.ExecutionException)?.cause ?: x
+                    if (e is ConsoleApi.SignedOut) status = "signin" else {
+                        val (r, server) = ConsoleApi.reason(ctx, e)
+                        status = if (server) "offline" else "phone"; why = r
+                    }
+                } finally { pool.shutdownNow() }
                 cache.edit().putString("why", why).apply()
                 ids.forEach { mgr.updateAppWidget(it, render(ctx, it, json ?: cache.getString("last", null), status)) }
                 if (ids.any { WidgetPrefs(ctx, it).notify }) notifyChanges(ctx, status, json)
