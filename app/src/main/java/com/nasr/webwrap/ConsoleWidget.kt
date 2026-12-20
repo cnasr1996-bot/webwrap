@@ -64,7 +64,10 @@ object ConsoleApi {
     class ServerError(val code: Int) : Exception("Server error $code")
 
     /** Why a refresh failed, and whether it is the server's fault (red, notify) or the phone's (amber). */
-    fun reason(ctx: Context, e: Throwable): Pair<String, Boolean> {
+    fun reason(ctx: Context, e: Throwable): Pair<String, Boolean> =
+        runCatching { reason1(ctx, e) }.getOrElse { (e.javaClass.simpleName + (e.message?.let { ": " + it.take(40) } ?: "")) to false }
+
+    private fun reason1(ctx: Context, e: Throwable): Pair<String, Boolean> {
         val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java)
         val am = ctx.getSystemService(android.app.ActivityManager::class.java)
         if (cm.activeNetwork == null) return "No internet on phone" to false
