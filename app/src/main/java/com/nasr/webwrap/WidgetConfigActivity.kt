@@ -57,6 +57,7 @@ class WidgetConfigActivity : Activity() {
         header("Show")
         val sServer = switch("Server: disk, RAM, shops, capacity", p.showServer)
         val sAlerts = switch("Alerts: restart, updates, backups, disk", p.showAlerts)
+        val sStaff = switch("Who's working: green / red light for each shop's staff", p.showStaff)
         val sBiz = switch("Customers: active, renewals due, grace", p.showBusiness)
         val sMoney = switch("Show MRR amount (visible without fingerprint)", p.showMoney)
         val sLists = switch("Lists: upcoming renewals and latest payments", p.showLists)
@@ -64,8 +65,8 @@ class WidgetConfigActivity : Activity() {
         val sActions = switch("Shortcuts: Dashboard, Customers, Payments", p.showActions)
 
         header("Refresh")
-        val intervals = listOf(0, 15, 30, 60, 180)
-        val refresh = spinner(listOf("Manual only", "Every 15 min", "Every 30 min", "Every hour", "Every 3 hours"), intervals.indexOf(p.refreshMin))
+        val intervals = listOf(0, 5, 15, 30, 60, 180)
+        val refresh = spinner(listOf("Manual only", "Every 5 min (uses more battery)", "Every 15 min", "Every 30 min", "Every hour", "Every 3 hours"), intervals.indexOf(p.refreshMin))
         val sNotify = switch("Notify me when the server goes down or a new alert appears", p.notify)
 
         header("Quick support (up to 3 customers)")
@@ -102,7 +103,7 @@ class WidgetConfigActivity : Activity() {
                 putString(k("title"), title.text.toString().ifBlank { "Console" })
                 putString(k("theme"), themeKeys[theme.selectedItemPosition])
                 putInt(k("opacity"), opacity.progress)
-                putBoolean(k("server"), sServer.isChecked); putBoolean(k("alerts"), sAlerts.isChecked)
+                putBoolean(k("server"), sServer.isChecked); putBoolean(k("alerts"), sAlerts.isChecked); putBoolean(k("staff"), sStaff.isChecked)
                 putBoolean(k("business"), sBiz.isChecked); putBoolean(k("money"), sMoney.isChecked)
                 putBoolean(k("support"), sSupport.isChecked); putBoolean(k("lists"), sLists.isChecked); putBoolean(k("actions"), sActions.isChecked)
                 putBoolean(k("notify"), sNotify.isChecked)

@@ -34,6 +34,7 @@ class WidgetPrefs(ctx: Context, private val id: Int) {
 
     val showServer get() = bool("server", true)
     val showAlerts get() = bool("alerts", true)
+    val showStaff get() = bool("staff", true)
     val showBusiness get() = bool("business", true)
     val showMoney get() = bool("money", false) // off by default: home screen skips the fingerprint lock
     val showSupport get() = bool("support", true)
@@ -149,6 +150,8 @@ class ConsoleWidget : AppWidgetProvider() {
                 try {
                     json = ConsoleApi.get(ctx, "/dashboard")
                     cache.edit().putString("last", json).putLong("lastAt", System.currentTimeMillis()).apply()
+                    // who's working in each shop (an older console has no /presence: keep going without it)
+                    runCatching { ConsoleApi.get(ctx, "/presence") }.onSuccess { cache.edit().putString("presence", it).apply() }
                     status = "online"
                 } catch (e: ConsoleApi.SignedOut) {
                     status = "signin"
@@ -242,6 +245,12 @@ class ConsoleWidget : AppWidgetProvider() {
             val lightBg = p.theme.endsWith("-light")
             v.setTextColor(R.id.alerts, if (al.isEmpty()) 0xFF4ADE80.toInt().let { if (lightBg) 0xFF15803D.toInt() else it } else 0xFFFBBF24.toInt().let { if (lightBg) 0xFFB45309.toInt() else it })
 
+            // who's working: a green dot for each person using the app now, red for the others
+            val staff = ctx.getSharedPreferences("widget", Context.MODE_PRIVATE).getString("presence", null)
+                ?.let { runCatching { staffText(org.json.JSONArray(it), lightBg) }.getOrNull() }
+            v.setViewVisibility(R.id.staff, if (p.showStaff && !staff.isNullOrEmpty()) View.VISIBLE else View.GONE)
+            if (staff != null) { v.setTextViewText(R.id.staff, staff); v.setTextColor(R.id.staff, t.text) }
+
             // business
             v.setViewVisibility(R.id.sec_business, if (p.showBusiness && d != null) View.VISIBLE else View.GONE)
             if (d != null) {
@@ -303,6 +312,33 @@ class ConsoleWidget : AppWidgetProvider() {
                 else -> "Showing data from $stamp · tap ⟳ to retry"
             })
             return v
+        }
+
+        /** "Freddy  2 of 4 working" then "● Georgio  ● Youssef …", each dot green (working) or red. */
+        private fun staffText(shops: org.json.JSONArray, lightBg: Boolean): CharSequence {
+            val green = if (lightBg) 0xFF15803D.toInt() else 0xFF22C55E.toInt()
+            val red = if (lightBg) 0xFFB91C1C.toInt() else 0xFFEF4444.toInt()
+            val out = android.text.SpannableStringBuilder()
+            for (i in 0 until shops.length()) {
+                val s = shops.getJSONObject(i)
+                val users = s.optJSONArray("users") ?: continue
+                if (users.length() == 0) continue
+                var on = 0
+                for (j in 0 until users.length()) if (users.getJSONObject(j).optBoolean("online")) on++
+                if (out.isNotEmpty()) out.append("\n")
+                val head = out.length
+                out.append(s.optString("name"))
+                out.setSpan(android.text.style.StyleSpan(android.graphics.Typeface.BOLD), head, out.length, 0)
+                out.append("  $on of ${users.length()} working\n")
+                for (j in 0 until users.length()) {
+                    val u = users.getJSONObject(j)
+                    val dot = out.length
+                    out.append("●")
+                    out.setSpan(android.text.style.ForegroundColorSpan(if (u.optBoolean("online")) green else red), dot, dot + 1, 0)
+                    out.append(" ").append(u.optString("name")).append(if (j < users.length() - 1) "   " else "")
+                }
+            }
+            return out
         }
 
         private fun shortDate(iso: String) = try {
