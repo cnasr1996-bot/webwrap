@@ -35,7 +35,27 @@ abstract class WebActivity : FragmentActivity() {
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
+            // A WebView has no window.print(): pages' print buttons open Android's own print screen (printer or PDF)
+            addJavascriptInterface(object {
+                @android.webkit.JavascriptInterface
+                fun print() = runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val name = web.title?.takeIf { it.isNotBlank() } ?: "Console"
+                    runCatching {
+                        getSystemService(android.print.PrintManager::class.java)
+                            .print(name, web.createPrintDocumentAdapter(name), android.print.PrintAttributes.Builder().build())
+                    }.onFailure {
+                        android.widget.Toast.makeText(this@WebActivity, "This phone can't print", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            }, "AndroidPrint")
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+                    view.evaluateJavascript(PRINT_JS, null)
+                }
+                override fun onPageFinished(view: WebView, url: String?) {
+                    view.evaluateJavascript(PRINT_JS, null)
+                }
                 override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                     // shortcut: same site = same last two host labels; fails for co.uk-style domains
                     if (req.url.host?.split(".")?.takeLast(2) == home.host?.split(".")?.takeLast(2)) return false
@@ -133,6 +153,7 @@ abstract class WebActivity : FragmentActivity() {
     }
 }
 
+private const val PRINT_JS = "window.print = function () { AndroidPrint.print(); };"
 private var lastUpdateCheck = 0L
 
 class ConsoleActivity : WebActivity() { override val urlRes = R.string.console_url }
